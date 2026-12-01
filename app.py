@@ -22,6 +22,8 @@ USER_LOCATION_FILE = PROJECT_DIR / "data" / "trip_locations.csv"
 SAMPLE_LOCATION_FILE = PROJECT_DIR / "data" / "sample_trip_locations.csv"
 PHOTO_FILE = PROJECT_DIR / "data" / "photos.csv"
 PHOTO_DIR = PROJECT_DIR / "data" / "travel_photos"
+SAMPLE_PHOTO_FILE = PROJECT_DIR / "data" / "sample_photos.csv"
+SAMPLE_PHOTO_DIR = PROJECT_DIR / "data" / "sample_travel_photos"
 PHOTO_EXTENSIONS = ("jpg", "jpeg", "png", "webp")
 TRIP_COLUMNS = [
     "trip_id",
@@ -43,6 +45,17 @@ EXPENSE_COLUMNS = [
 ]
 EXPENSE_CATEGORIES = ("식비", "숙박비", "교통비", "쇼핑비", "관광비", "기타")
 PHOTO_COLUMNS = ("photo_id", "destination", "travel_date", "memo", "file_path")
+SAMPLE_PHOTO_COLUMNS = (
+    *PHOTO_COLUMNS,
+    "trip_id",
+    "data_type",
+    "source_title",
+    "source_url",
+    "creator",
+    "license",
+    "license_url",
+    "provider",
+)
 LOCATION_COLUMNS = ("trip_id", "latitude", "longitude")
 SAMPLE_COORDINATES = {
     "제주도": (33.4996, 126.5312),
@@ -530,7 +543,12 @@ def generate_sample_data(today: date | None = None) -> tuple[pd.DataFrame, pd.Da
 
 def create_sample_data(today: date | None = None) -> tuple[int, int]:
     """샘플 CSV가 없을 때만 두 파일을 함께 생성해 중복을 방지합니다."""
-    if SAMPLE_TRIP_FILE.exists() or SAMPLE_EXPENSE_FILE.exists():
+    if (
+        SAMPLE_TRIP_FILE.exists()
+        or SAMPLE_EXPENSE_FILE.exists()
+        or SAMPLE_LOCATION_FILE.exists()
+        or SAMPLE_PHOTO_FILE.exists()
+    ):
         raise FileExistsError("샘플 데이터 파일이 이미 있어 중복 생성을 중단했습니다.")
 
     sample_trips, sample_expenses = generate_sample_data(today)
@@ -550,12 +568,33 @@ def create_sample_data(today: date | None = None) -> tuple[int, int]:
 
 
 def delete_sample_data() -> None:
-    """두 샘플 CSV만 삭제하고 실패하면 기존 샘플 파일을 복원합니다."""
+    """샘플 여행·경비·좌표·사진만 지우고 실패하면 기존 데이터를 복원합니다."""
     sample_files = (
         SAMPLE_TRIP_FILE,
         SAMPLE_EXPENSE_FILE,
         SAMPLE_LOCATION_FILE,
     )
+    if SAMPLE_PHOTO_FILE.exists():
+        sample_photos = pd.read_csv(
+            SAMPLE_PHOTO_FILE,
+            dtype=str,
+            keep_default_na=False,
+        )
+        missing_columns = [
+            column for column in SAMPLE_PHOTO_COLUMNS if column not in sample_photos.columns
+        ]
+        if missing_columns:
+            raise ValueError(
+                f"{SAMPLE_PHOTO_FILE.name}에 필요한 열이 없습니다: "
+                f"{', '.join(missing_columns)}"
+            )
+        if not sample_photos["data_type"].eq("sample").all():
+            raise ValueError("샘플 사진 파일에 샘플이 아닌 사진이 포함되어 있습니다.")
+        sample_photo_paths = [
+            resolve_photo_path(file_path, "sample")
+            for file_path in sample_photos["file_path"]
+        ]
+        sample_files = (*sample_files, SAMPLE_PHOTO_FILE, *sample_photo_paths)
     backups = {
         file_path: file_path.read_bytes() if file_path.exists() else None
         for file_path in sample_files
@@ -701,31 +740,131 @@ def save_user_locations(locations: pd.DataFrame) -> None:
         temporary_file.unlink(missing_ok=True)
 
 
-def resolve_photo_path(file_path: str) -> Path:
-    """CSV의 사진 경로가 사진 보관 폴더 안에 있는지 확인합니다."""
+def resolve_photo_path(file_path: str, data_type: str = "user") -> Path:
+    """사진 경로가 실제 또는 샘플 사진 전용 폴더 안에 있는지 확인합니다."""
     relative_path = Path(file_path)
     if relative_path.is_absolute():
         raise ValueError("사진 파일 경로는 프로젝트 내부 상대 경로여야 합니다.")
 
+    if data_type == "user":
+        photo_directory = PHOTO_DIR
+    elif data_type == "sample":
+        photo_directory = SAMPLE_PHOTO_DIR
+    else:
+        raise ValueError("알 수 없는 사진 데이터 유형입니다.")
+
     resolved_path = (PROJECT_DIR / relative_path).resolve()
-    if resolved_path.parent != PHOTO_DIR.resolve():
+    if resolved_path.parent != photo_directory.resolve():
         raise ValueError("사진 파일 경로가 사진 보관 폴더를 벗어났습니다.")
     if resolved_path.suffix.lower().lstrip(".") not in PHOTO_EXTENSIONS:
         raise ValueError("지원하지 않는 사진 파일 형식입니다.")
     return resolved_path
 
 
-def load_photos() -> pd.DataFrame:
-    """사진첩 CSV를 읽고 날짜와 저장 경로를 확인합니다."""
-    if not PHOTO_FILE.exists():
-        return pd.DataFrame(columns=PHOTO_COLUMNS)
+def delete_sample_photos() -> None:
+    """샘플 사진 파일과 인덱스만 지우고 실패 시 기존 샘플을 복원합니다."""
+    if not SAMPLE_PHOTO_FILE.exists():
+        return
 
-    photos = pd.read_csv(PHOTO_FILE, dtype=str, keep_default_na=False)
-    missing_columns = [column for column in PHOTO_COLUMNS if column not in photos.columns]
+    sample_photos = pd.read_csv(
+        SAMPLE_PHOTO_FILE,
+        dtype=str,
+        keep_default_na=False,
+    )
+    missing_columns = [
+        column for column in SAMPLE_PHOTO_COLUMNS if column not in sample_photos.columns
+    ]
     if missing_columns:
-        raise ValueError(f"사진첩 CSV에 필요한 열이 없습니다: {', '.join(missing_columns)}")
+        raise ValueError(
+            f"{SAMPLE_PHOTO_FILE.name}에 필요한 열이 없습니다: "
+            f"{', '.join(missing_columns)}"
+        )
+    if not sample_photos["data_type"].eq("sample").all():
+        raise ValueError("샘플 사진 파일에 샘플이 아닌 사진이 포함되어 있습니다.")
 
-    photos = photos[list(PHOTO_COLUMNS)]
+    photo_paths = [
+        resolve_photo_path(file_path, "sample")
+        for file_path in sample_photos["file_path"]
+    ]
+    original_csv = SAMPLE_PHOTO_FILE.read_bytes()
+    original_photos = {
+        photo_path: photo_path.read_bytes()
+        for photo_path in photo_paths
+        if photo_path.exists()
+    }
+    try:
+        for photo_path in photo_paths:
+            photo_path.unlink(missing_ok=True)
+        SAMPLE_PHOTO_FILE.unlink()
+    except OSError:
+        for photo_path, content in original_photos.items():
+            if not photo_path.exists():
+                photo_path.write_bytes(content)
+        if not SAMPLE_PHOTO_FILE.exists():
+            SAMPLE_PHOTO_FILE.write_bytes(original_csv)
+        raise
+
+
+def load_photos(trips: pd.DataFrame) -> pd.DataFrame:
+    """사용자·샘플 사진 인덱스를 분리해 읽고 샘플 여행 연결을 확인합니다."""
+    user_photos = pd.DataFrame(columns=SAMPLE_PHOTO_COLUMNS)
+    if PHOTO_FILE.exists():
+        user_photos = pd.read_csv(PHOTO_FILE, dtype=str, keep_default_na=False)
+        missing_columns = [
+            column for column in PHOTO_COLUMNS if column not in user_photos.columns
+        ]
+        if missing_columns:
+            raise ValueError(
+                f"{PHOTO_FILE.name}에 필요한 열이 없습니다: {', '.join(missing_columns)}"
+            )
+        user_photos = user_photos[list(PHOTO_COLUMNS)].copy()
+        user_photos["trip_id"] = ""
+        user_photos["data_type"] = "user"
+        for column in ("source_title", "source_url", "creator", "license", "license_url", "provider"):
+            user_photos[column] = ""
+
+    sample_photos = pd.DataFrame(columns=SAMPLE_PHOTO_COLUMNS)
+    if SAMPLE_PHOTO_FILE.exists():
+        sample_photos = pd.read_csv(
+            SAMPLE_PHOTO_FILE,
+            dtype=str,
+            keep_default_na=False,
+        )
+        missing_columns = [
+            column for column in SAMPLE_PHOTO_COLUMNS if column not in sample_photos.columns
+        ]
+        if missing_columns:
+            raise ValueError(
+                f"{SAMPLE_PHOTO_FILE.name}에 필요한 열이 없습니다: "
+                f"{', '.join(missing_columns)}"
+            )
+        if not sample_photos["data_type"].eq("sample").all():
+            raise ValueError("샘플 사진 파일에 샘플이 아닌 사진이 포함되어 있습니다.")
+        sample_trips = trips[trips["data_type"] == "sample"].set_index("trip_id")
+        if not sample_photos["trip_id"].isin(sample_trips.index).all():
+            raise ValueError("샘플 사진에 등록되지 않은 샘플 여행 ID가 포함되어 있습니다.")
+        if (
+            sample_photos["destination"]
+            != sample_photos["trip_id"].map(sample_trips["destination"])
+        ).any():
+            raise ValueError("샘플 사진의 여행지가 연결된 샘플 여행과 다릅니다.")
+        if (
+            sample_photos["source_title"].str.strip().eq("").any()
+            or sample_photos["creator"].str.strip().eq("").any()
+            or sample_photos["license"].str.strip().eq("").any()
+            or sample_photos["provider"].str.strip().eq("").any()
+        ):
+            raise ValueError("샘플 사진의 제목, 저작자, 라이선스, 출처가 필요합니다.")
+        if (
+            sample_photos["source_url"].str.startswith("https://").eq(False).any()
+            or sample_photos["license_url"].str.startswith("https://").eq(False).any()
+        ):
+            raise ValueError("샘플 사진의 출처와 라이선스는 HTTPS 주소여야 합니다.")
+
+    photos = pd.concat(
+        [user_photos, sample_photos[list(SAMPLE_PHOTO_COLUMNS)]],
+        ignore_index=True,
+    )
     if photos["photo_id"].eq("").any() or photos["photo_id"].duplicated().any():
         raise ValueError("사진 ID가 비어 있거나 중복되어 있습니다.")
     if photos["destination"].str.strip().eq("").any():
@@ -739,19 +878,34 @@ def load_photos() -> pd.DataFrame:
     if parsed_dates.isna().any():
         raise ValueError("사진 날짜가 YYYY-MM-DD 형식이 아닙니다.")
     photos["travel_date"] = parsed_dates.dt.strftime("%Y-%m-%d")
-    for file_path in photos["file_path"]:
-        resolve_photo_path(file_path)
+    sample_photos = photos[photos["data_type"] == "sample"].merge(
+        trips.loc[
+            trips["data_type"] == "sample",
+            ["trip_id", "start_date", "end_date"],
+        ],
+        on="trip_id",
+        how="left",
+        validate="many_to_one",
+    )
+    if (
+        (sample_photos["travel_date"] < sample_photos["start_date"])
+        | (sample_photos["travel_date"] > sample_photos["end_date"])
+    ).any():
+        raise ValueError("샘플 사진 날짜가 연결된 여행 기간을 벗어났습니다.")
+    for _, photo in photos.iterrows():
+        resolve_photo_path(photo["file_path"], photo["data_type"])
     return photos
 
 
 def save_photos(photos: pd.DataFrame) -> None:
-    """사진 정보를 사진첩 CSV에 저장합니다."""
+    """사용자 업로드 사진 정보만 기존 사진 CSV에 저장합니다."""
     PHOTO_FILE.parent.mkdir(parents=True, exist_ok=True)
     temporary_file = PHOTO_FILE.with_name(
         f".{PHOTO_FILE.name}.{uuid4().hex}.tmp"
     )
     try:
-        photos[list(PHOTO_COLUMNS)].to_csv(
+        user_photos = photos[photos["data_type"] == "user"]
+        user_photos[list(PHOTO_COLUMNS)].to_csv(
             temporary_file,
             index=False,
             encoding="utf-8-sig",
@@ -1034,7 +1188,7 @@ except (OSError, UnicodeDecodeError, pd.errors.ParserError, ValueError) as error
     st.stop()
 
 try:
-    photos = load_photos()
+    photos = load_photos(trips)
 except (OSError, UnicodeDecodeError, pd.errors.ParserError, ValueError) as error:
     st.error(f"사진첩 파일을 읽을 수 없습니다: {error}")
     st.stop()
@@ -1064,7 +1218,15 @@ with st.expander("가상 샘플 데이터 관리", expanded=False):
             f"현재 가상 샘플: 여행 {sample_trip_count}건 · "
             f"지출 {sample_expense_count}건"
         )
-    elif SAMPLE_TRIP_FILE.exists() or SAMPLE_EXPENSE_FILE.exists():
+    elif any(
+        file_path.exists()
+        for file_path in (
+            SAMPLE_TRIP_FILE,
+            SAMPLE_EXPENSE_FILE,
+            SAMPLE_LOCATION_FILE,
+            SAMPLE_PHOTO_FILE,
+        )
+    ):
         st.warning("샘플 CSV가 일부만 존재합니다. 생성 버튼은 중복 방지를 위해 잠겨 있습니다.")
     else:
         st.caption(
@@ -1076,7 +1238,14 @@ with st.expander("가상 샘플 데이터 관리", expanded=False):
     with generate_samples_col:
         if st.button(
             "최근 10년 샘플 데이터 생성",
-            disabled=SAMPLE_TRIP_FILE.exists() or SAMPLE_EXPENSE_FILE.exists(),
+            disabled=any(
+                file_path.exists()
+                for file_path in (
+                    SAMPLE_TRIP_FILE,
+                    SAMPLE_EXPENSE_FILE,
+                    SAMPLE_PHOTO_FILE,
+                )
+            ),
             width="stretch",
         ):
             try:
@@ -1092,7 +1261,15 @@ with st.expander("가상 샘플 데이터 관리", expanded=False):
         confirm_sample_delete = st.checkbox(
             "가상 샘플 데이터만 삭제합니다",
             key="confirm_sample_data_delete",
-            disabled=not (SAMPLE_TRIP_FILE.exists() or SAMPLE_EXPENSE_FILE.exists()),
+            disabled=not any(
+                file_path.exists()
+                for file_path in (
+                    SAMPLE_TRIP_FILE,
+                    SAMPLE_EXPENSE_FILE,
+                    SAMPLE_LOCATION_FILE,
+                    SAMPLE_PHOTO_FILE,
+                )
+            ),
         )
         if st.button(
             "샘플 데이터 초기화",
@@ -1109,7 +1286,7 @@ with st.expander("가상 샘플 데이터 관리", expanded=False):
                     "가상 샘플 데이터만 삭제했습니다. 실제 여행과 지출 데이터는 유지됩니다."
                 )
                 st.rerun()
-            except OSError as error:
+            except (OSError, ValueError) as error:
                 st.error(f"샘플 데이터를 삭제하지 못했습니다: {error}")
 
 statistics_scope = st.selectbox(
@@ -2172,12 +2349,19 @@ else:
         st.markdown("**여행 사진**")
         photo_columns = st.columns(min(3, len(linked_photos)))
         for photo_index, (_, photo) in enumerate(linked_photos.iterrows()):
-            photo_path = resolve_photo_path(photo["file_path"])
+            photo_path = resolve_photo_path(
+                photo["file_path"],
+                photo["data_type"],
+            )
             with photo_columns[photo_index % len(photo_columns)]:
                 if photo_path.is_file():
                     st.image(str(photo_path), caption=photo["travel_date"], width="stretch")
                 else:
                     st.error(f"사진 파일을 찾을 수 없습니다: {photo_path.name}")
+                if photo["data_type"] == "sample":
+                    st.caption(f"샘플 · {photo['license']} · {photo['creator']}")
+                else:
+                    st.caption("실제 업로드")
 
 st.markdown('<div id="expense-management"></div>', unsafe_allow_html=True)
 st.divider()
@@ -2597,6 +2781,14 @@ with st.expander("새 여행 사진 추가", expanded=True):
                                 "travel_date": photo_date.isoformat(),
                                 "memo": photo_memo.strip(),
                                 "file_path": relative_path.as_posix(),
+                                "trip_id": "",
+                                "data_type": "user",
+                                "source_title": "",
+                                "source_url": "",
+                                "creator": "",
+                                "license": "",
+                                "license_url": "",
+                                "provider": "",
                             }
                         )
 
@@ -2621,18 +2813,66 @@ with st.expander("새 여행 사진 추가", expanded=True):
                     )
                     st.error(f"사진을 저장하지 못했습니다: {error}{cleanup_notice}")
 
+sample_photo_count = int((photos["data_type"] == "sample").sum())
+with st.expander("가상 샘플 사진 관리", expanded=False):
+    if sample_photo_count:
+        st.caption(f"현재 가상 샘플 사진: {sample_photo_count}장")
+    else:
+        st.caption("가상 샘플 사진이 없습니다.")
+
+    confirm_sample_photo_delete = st.checkbox(
+        "가상 샘플 사진만 초기화합니다",
+        key="confirm_sample_photo_delete",
+        disabled=not SAMPLE_PHOTO_FILE.exists(),
+    )
+    if st.button(
+        "샘플 사진 초기화",
+        disabled=not confirm_sample_photo_delete,
+        width="stretch",
+    ):
+        try:
+            delete_sample_photos()
+            photos = photos[photos["data_type"] == "user"].copy()
+            st.session_state.pop("confirm_sample_photo_delete", None)
+            st.session_state["photo_source_filter"] = "전체"
+            st.session_state["photo_destination_filter"] = "전체"
+            st.success("가상 샘플 사진만 초기화했습니다. 실제 업로드 사진은 유지됩니다.")
+            st.rerun()
+        except (OSError, ValueError) as error:
+            st.error(f"샘플 사진을 초기화하지 못했습니다: {error}")
+
 if photos.empty:
     st.info("저장된 여행 사진이 없습니다. 위에서 첫 사진을 추가해 보세요.")
 else:
-    destinations = sorted(photos["destination"].unique().tolist())
-    selected_destination = st.selectbox(
-        "여행지별 사진 보기",
-        options=["전체", *destinations],
-        key="photo_destination_filter",
-    )
+    filter_col1, filter_col2 = st.columns(2)
+    with filter_col1:
+        selected_source = st.selectbox(
+            "사진 구분",
+            options=("전체", "실제 업로드", "가상 샘플"),
+            key="photo_source_filter",
+        )
+    source_values = {
+        "실제 업로드": "user",
+        "가상 샘플": "sample",
+    }
     visible_photos = photos
+    if selected_source != "전체":
+        visible_photos = visible_photos[
+            visible_photos["data_type"] == source_values[selected_source]
+        ]
+    with filter_col2:
+        destinations = sorted(photos["destination"].unique().tolist())
+        selected_destination = st.selectbox(
+            "여행지별 사진 보기",
+            options=["전체", *destinations],
+            key="photo_destination_filter",
+        )
     if selected_destination != "전체":
-        visible_photos = photos[photos["destination"] == selected_destination]
+        visible_photos = visible_photos[
+            visible_photos["destination"] == selected_destination
+        ]
+    if visible_photos.empty:
+        st.info("선택한 사진 구분과 여행지에 해당하는 사진이 없습니다.")
 
     photo_cards = st.columns(3)
     for photo_index, (_, photo) in enumerate(
@@ -2646,7 +2886,10 @@ else:
                 border=True,
                 key=f"travel-photo-card-{photo['photo_id']}",
             ):
-                photo_path = resolve_photo_path(photo["file_path"])
+                photo_path = resolve_photo_path(
+                    photo["file_path"],
+                    photo["data_type"],
+                )
                 if photo_path.is_file():
                     with Image.open(photo_path) as source_image:
                         oriented_image = ImageOps.exif_transpose(source_image)
@@ -2659,14 +2902,38 @@ else:
                     st.write(photo["memo"])
                 else:
                     st.caption("메모 없음")
+                if photo["data_type"] == "sample":
+                    st.caption(
+                        f"🧪 가상 샘플 · © {photo['creator']} · "
+                        f"{photo['license']} · {photo['provider']}"
+                    )
+                    source_col, license_col = st.columns(2)
+                    with source_col:
+                        st.link_button(
+                            "이미지 출처",
+                            photo["source_url"],
+                            width="stretch",
+                        )
+                    with license_col:
+                        st.link_button(
+                            "라이선스",
+                            photo["license_url"],
+                            width="stretch",
+                        )
+                else:
+                    st.caption("📷 실제 업로드")
 
                 if st.button(
                     "사진 삭제",
                     key=f"delete_photo_{photo['photo_id']}",
+                    disabled=photo["data_type"] == "sample",
                     width="stretch",
                 ):
                     try:
-                        photo_path = resolve_photo_path(photo["file_path"])
+                        photo_path = resolve_photo_path(
+                            photo["file_path"],
+                            photo["data_type"],
+                        )
                         original_photo = (
                             photo_path.read_bytes() if photo_path.is_file() else None
                         )
